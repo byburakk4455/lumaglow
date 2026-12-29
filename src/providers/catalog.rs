@@ -50,6 +50,9 @@ pub fn search_public_catalog(query: &str, limit: usize) -> Result<Vec<Track>, St
             let album = item.collection_name.unwrap_or_else(|| "Single".to_string());
             let tid = item.track_id.map(|i| i.to_string()).unwrap_or_else(|| title.clone());
             let id = format!("catalog:{tid}");
+            let artwork = item
+                .artwork_url
+                .map(|u| u.replace("100x100bb", "300x300bb"));
             Some(Track {
                 palette: Palette::from_seed(&format!("{title}{artist}")),
                 id,
@@ -57,11 +60,11 @@ pub fn search_public_catalog(query: &str, limit: usize) -> Result<Vec<Track>, St
                 artist,
                 album,
                 duration_secs: item.track_time_millis.unwrap_or(180_000) as f32 / 1000.0,
-                source: Source::Spotify,
+                source: Source::Catalog,
                 bpm: None,
                 local_path: None,
                 uri: item.preview_url,
-                cover_url: item.artwork_url,
+                cover_url: artwork,
                 liked: false,
                 demo_lyrics: Vec::new(),
             })
@@ -69,4 +72,54 @@ pub fn search_public_catalog(query: &str, limit: usize) -> Result<Vec<Track>, St
         .collect();
 
     Ok(tracks)
+}
+
+/// Download raw bytes (for real album cover images or `.m4a` audio previews).
+pub fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let resp = ureq::get(url)
+        .set("User-Agent", "Lumaglow/0.1 (open-source Rust music player)")
+        .timeout(std::time::Duration::from_secs(12))
+        .call()
+        .map_err(|e| format!("Download failed: {e}"))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Read failed: {e}"))?;
+    Ok(buf)
+}
+
+/// Decode a JPEG/PNG cover image and compute a harmonious ambient palette from its pixels.
+pub fn decode_cover_and_palette(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>, Palette), String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("Cover decode error: {e}"))?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    let rgba = img.into_raw();
+
+    // Sample average RGB across image for ambient backdrop + boosted accent
+    let mut r_sum: u64 = 0;
+    let mut g_sum: u64 = 0;
+    let mut b_sum: u64 = 0;
+    let mut count: u64 = 0;
+    for chunk in rgba.chunks_exact(16) {
+        r_sum += chunk[0] as u64;
+        g_sum += chunk[1] as u64;
+        b_sum += chunk[2] as u64;
+        count += 1;
+    }
+    let (ar, ag, ab) = if count > 0 {
+        ((r_sum / count) as f32, (g_sum / count) as f32, (b_sum / count) as f32)
+    } else {
+        (52.0, 38.0, 96.0)
+    };
+    let clamp = |v: f32| v.clamp(12.0, 245.0) as u8;
+    let palette = Palette::new(
+        [clamp(ar * 0.62), clamp(ag * 0.62), clamp(ab * 0.62)],
+        [clamp(ar * 0.25), clamp(ag * 0.25), clamp(ab * 0.28)],
+        [clamp(ar * 1.18 + 38.0), clamp(ag * 1.18 + 38.0), clamp(ab * 1.18 + 38.0)],
+        [clamp(ar * 1.05 + 24.0), clamp(ag * 1.05 + 24.0), clamp(ab * 1.05 + 24.0)],
+    );
+    Ok((w as usize, h as usize, rgba, palette))
 }

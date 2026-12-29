@@ -9,6 +9,7 @@ pub enum Source {
     Spotify,
     YouTubeMusic,
     SoundCloud,
+    Catalog,
     Local,
 }
 
@@ -18,6 +19,7 @@ impl Source {
             Source::Spotify => "Spotify",
             Source::YouTubeMusic => "YT Music",
             Source::SoundCloud => "SoundCloud",
+            Source::Catalog => "Preview",
             Source::Local => "Local",
         }
     }
@@ -27,6 +29,7 @@ impl Source {
             Source::Spotify => Color32::from_rgb(30, 215, 96),
             Source::YouTubeMusic => Color32::from_rgb(255, 68, 68),
             Source::SoundCloud => Color32::from_rgb(255, 119, 0),
+            Source::Catalog => Color32::from_rgb(138, 180, 255),
             Source::Local => Color32::from_rgb(168, 142, 255),
         }
     }
@@ -321,6 +324,19 @@ pub enum BgMessage {
         #[allow(dead_code)]
         track_id: String,
         url: Result<String, String>,
+    },
+    CoverLoaded {
+        track_id: String,
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+        palette: Palette,
+    },
+    AudioBytesReady {
+        #[allow(dead_code)]
+        track_id: String,
+        title: String,
+        bytes: Result<Vec<u8>, String>,
     },
     YtDlpCheck(Result<String, String>),
 }

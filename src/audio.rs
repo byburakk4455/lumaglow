@@ -72,6 +72,32 @@ impl AudioEngine {
         }
     }
 
+    pub fn play_bytes(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        #[cfg(feature = "audio")]
+        {
+            self.stop();
+            let handle = self
+                .handle
+                .as_ref()
+                .ok_or_else(|| "No audio output device available".to_string())?;
+            let cursor = std::io::Cursor::new(bytes);
+            let source = Decoder::new(cursor)
+                .map_err(|e| format!("Audio decode error: {e}"))?;
+            let sink = Sink::try_new(handle).map_err(|e| format!("Audio sink error: {e}"))?;
+            sink.set_volume(self.volume);
+            sink.append(source);
+            self.sink = Some(sink);
+            self.playing_real_file = true;
+            Ok(())
+        }
+        #[cfg(not(feature = "audio"))]
+        {
+            let _ = bytes;
+            self.playing_real_file = false;
+            Err("Built without 'audio' feature".to_string())
+        }
+    }
+
     pub fn pause(&mut self) {
         #[cfg(feature = "audio")]
         if let Some(sink) = &self.sink {

@@ -14,17 +14,31 @@ struct YtDlpEntry {
     thumbnail: Option<String>,
 }
 
-/// Verify that `yt-dlp` is installed and accessible.
+/// Verify that `yt-dlp` is installed and accessible (checks WinGet default path on Windows too).
 pub fn check_version(ytdlp_path: &str) -> Result<String, String> {
-    let output = Command::new(ytdlp_path)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("yt-dlp not found ({ytdlp_path}): {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut candidates = vec![ytdlp_path.to_string()];
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(format!("{local}\\Microsoft\\WinGet\\Links\\yt-dlp.exe"));
     }
+
+    let mut last_err = format!("yt-dlp not found ({ytdlp_path})");
+    for bin in candidates {
+        match Command::new(&bin).arg("--version").output() {
+            Ok(output) if output.status.success() => {
+                let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return Ok(ver);
+            }
+            Ok(output) => {
+                last_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            }
+            Err(e) => {
+                last_err = format!("yt-dlp not found ({bin}): {e}");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 /// Search YouTube Music or SoundCloud safely via `yt-dlp` (no shell interpolation).

@@ -12,6 +12,7 @@ use models::APP_NAME;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
+        multisampling: 4,
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_inner_size([1240.0, 760.0])

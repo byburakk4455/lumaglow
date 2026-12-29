@@ -17,7 +17,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding,
     ScrollArea, Sense, Stroke, Vec2,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -57,6 +57,8 @@ pub struct LumaglowApp {
     library_search: String,
 
     lyrics_cache: HashMap<String, Vec<LyricLine>>,
+    cover_textures: HashMap<String, egui::TextureHandle>,
+    cover_requested: HashSet<String>,
     status_toast: Option<(String, f64)>,
 
     // Settings inputs
@@ -75,6 +77,10 @@ impl LumaglowApp {
         visuals.widgets.hovered.bg_fill = glass_fill(34);
         visuals.widgets.active.bg_fill = glass_fill(52);
         cc.egui_ctx.set_visuals(visuals);
+        cc.egui_ctx.tessellation_options_mut(|opts| {
+            opts.feathering = true;
+            opts.feathering_size_in_pixels = 1.0;
+        });
 
         let cfg = config::load_config();
         let audio = AudioEngine::new(cfg.volume);
@@ -120,6 +126,8 @@ impl LumaglowApp {
             searching: false,
             library_search: String::new(),
             lyrics_cache: HashMap::new(),
+            cover_textures: HashMap::new(),
+            cover_requested: HashSet::new(),
             status_toast: None,
             local_dir_input: cfg
                 .local_music_dirs
@@ -242,6 +250,23 @@ impl LumaglowApp {
             match self.audio.play_file(path) {
                 Ok(()) => self.set_toast(format!("Playing {}", track.title), now),
                 Err(e) => self.set_toast(e, now),
+            }
+        } else if track.source == Source::Catalog {
+            self.audio.stop();
+            self.spotify_desktop_active = false;
+            if let Some(url) = track.uri.clone() {
+                let tx = self.tx.clone();
+                let tid = track.id.clone();
+                let title = track.title.clone();
+                thread::spawn(move || {
+                    let bytes = catalog::download_bytes(&url, 12 * 1024 * 1024);
+                    let _ = tx.send(BgMessage::AudioBytesReady {
+                        track_id: tid,
+                        title,
+                        bytes,
+                    });
+                });
+                self.set_toast(format!("Loading audio for {}...", track.title), now);
             }
         } else if matches!(track.source, Source::YouTubeMusic | Source::SoundCloud) {
             self.audio.stop();
@@ -394,7 +419,7 @@ impl LumaglowApp {
             thread::spawn(move || {
                 let res = catalog::search_public_catalog(&qq, 12);
                 let _ = tx.send(BgMessage::SearchResults {
-                    source: Source::Spotify,
+                    source: Source::Catalog,
                     query: qq,
                     tracks: res,
                 });
@@ -430,7 +455,53 @@ impl LumaglowApp {
         });
     }
 
-    fn poll_messages(&mut self, now: f64) {
+    fn request_cover_if_needed(&mut self, track: &Track) {
+        if self.cover_textures.contains_key(&track.id) || self.cover_requested.contains(&track.id) {
+            return;
+        }
+        let Some(url) = track.cover_url.clone() else {
+            return;
+        };
+        if url.trim().is_empty() {
+            return;
+        }
+        self.cover_requested.insert(track.id.clone());
+        let tx = self.tx.clone();
+        let tid = track.id.clone();
+        thread::spawn(move || {
+            if let Ok(bytes) = catalog::download_bytes(&url, 3 * 1024 * 1024) {
+                if let Ok((width, height, rgba, palette)) = catalog::decode_cover_and_palette(&bytes) {
+                    let _ = tx.send(BgMessage::CoverLoaded {
+                        track_id: tid,
+                        width,
+                        height,
+                        rgba,
+                        palette,
+                    });
+                }
+            }
+        });
+    }
+
+    fn draw_track_cover(&self, painter: &egui::Painter, rect: Rect, track: &Track, rounding: f32) {
+        if let Some(tex) = self.cover_textures.get(&track.id) {
+            painter.image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.rect_stroke(
+                rect,
+                Rounding::same(rounding),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+            );
+        } else {
+            paint_cover_art(painter, rect, track, rounding);
+        }
+    }
+
+    fn poll_messages(&mut self, ctx: &egui::Context, now: f64) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 BgMessage::SearchResults { source, tracks, .. } => {
@@ -553,11 +624,54 @@ impl LumaglowApp {
                     Ok(u) => self.set_toast(format!("Stream ready ({} chars)", u.len()), now),
                     Err(e) => self.set_toast(e, now),
                 },
+                BgMessage::CoverLoaded {
+                    track_id,
+                    width,
+                    height,
+                    rgba,
+                    palette,
+                } => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+                    let tex = ctx.load_texture(
+                        format!("cover_{track_id}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.cover_textures.insert(track_id.clone(), tex);
+                    if let Some(t) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+                        t.palette = palette;
+                    }
+                    if let Some(t) = self.search_results.iter_mut().find(|t| t.id == track_id) {
+                        t.palette = palette;
+                    }
+                }
+                BgMessage::AudioBytesReady {
+                    track_id: _,
+                    title,
+                    bytes,
+                } => match bytes {
+                    Ok(data) => match self.audio.play_bytes(data) {
+                        Ok(()) => {
+                            self.is_playing = true;
+                            self.elapsed_secs = 0.0;
+                            self.set_toast(format!("Playing {title}"), now);
+                        }
+                        Err(e) => self.set_toast(e, now),
+                    },
+                    Err(e) => self.set_toast(format!("Audio error: {e}"), now),
+                },
                 BgMessage::YtDlpCheck(res) => {
-                    self.ytdlp_status = match res {
+                    self.ytdlp_status = match &res {
                         Ok(v) => format!("Installed (v{v})"),
-                        Err(_) => "Not found — install yt-dlp for YT Music & SoundCloud".to_string(),
+                        Err(_) => "Not found — click 'Copy winget cmd' below to install".to_string(),
                     };
+                    self.set_toast(
+                        match res {
+                            Ok(v) => format!("yt-dlp found (v{v})!"),
+                            Err(_) => "yt-dlp not found — install with: winget install yt-dlp.yt-dlp".to_string(),
+                        },
+                        now,
+                    );
                 }
             }
         }
@@ -584,7 +698,7 @@ impl eframe::App for LumaglowApp {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
 
-        self.poll_messages(now);
+        self.poll_messages(ctx, now);
 
         // Smoothly interpolate ambient palette towards current track cover colors.
         if let Some(target) = self.current_track().map(|t| t.palette) {
@@ -1655,7 +1769,8 @@ impl LumaglowApp {
                 ui.horizontal_centered(|ui| {
                     // Left: mini cover + title/artist + heart
                     let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    paint_cover_art(ui.painter(), art_rect, &track, 10.0);
+                    self.request_cover_if_needed(&track);
+                    self.draw_track_cover(ui.painter(), art_rect, &track, 10.0);
                     if art_resp.on_hover_text("Open Now Playing").clicked() {
                         self.navigate(Page::NowPlaying);
                     }
@@ -2009,9 +2124,16 @@ impl LumaglowApp {
             settings_card(ui, "Profile", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Display Name:");
-                    if ui.text_edit_singleline(&mut self.config.user_name).changed() {
-                        self.save_cfg();
-                    }
+                    Frame::none()
+                        .fill(glass_fill(16))
+                        .stroke(glass_stroke(28))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(10.0, 5.0))
+                        .show(ui, |ui| {
+                            if ui.add(egui::TextEdit::singleline(&mut self.config.user_name).frame(false).desired_width(220.0)).changed() {
+                                self.save_cfg();
+                            }
+                        });
                 });
             });
 
@@ -2095,16 +2217,34 @@ impl LumaglowApp {
             // YouTube Music & SoundCloud
             settings_card(ui, "YouTube Music & SoundCloud (yt-dlp)", |ui| {
                 ui.label(RichText::new(format!("Status: {}", self.ytdlp_status)).size(12.5).color(text_primary()));
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("yt-dlp binary:");
-                    ui.text_edit_singleline(&mut self.config.ytdlp_path);
+                    Frame::none()
+                        .fill(glass_fill(16))
+                        .stroke(glass_stroke(28))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(10.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.config.ytdlp_path)
+                                    .frame(false)
+                                    .desired_width(220.0),
+                            );
+                        });
                     if ui.button("Check").clicked() {
+                        self.ytdlp_status = "Checking...".to_string();
+                        self.set_toast("Checking for yt-dlp...", now);
                         let tx = self.tx.clone();
                         let bin = self.config.ytdlp_path.clone();
                         thread::spawn(move || {
                             let _ = tx.send(BgMessage::YtDlpCheck(ytdlp::check_version(&bin)));
                         });
                         self.save_cfg();
+                    }
+                    if ui.button("Copy winget cmd").clicked() {
+                        ui.output_mut(|o| o.copied_text = "winget install yt-dlp.yt-dlp".to_string());
+                        self.set_toast("Copied: winget install yt-dlp.yt-dlp", now);
                     }
                 });
             });
@@ -2114,7 +2254,19 @@ impl LumaglowApp {
             // Local Music Folders
             settings_card(ui, "Local Music Folders", |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.local_dir_input).hint_text("C:\\Users\\You\\Music").desired_width(300.0));
+                    Frame::none()
+                        .fill(glass_fill(16))
+                        .stroke(glass_stroke(28))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(10.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.local_dir_input)
+                                    .hint_text("C:\\Users\\You\\Music")
+                                    .frame(false)
+                                    .desired_width(280.0),
+                            );
+                        });
                     if ui.button("Scan Folder").clicked() {
                         let d = self.local_dir_input.trim().to_string();
                         if !d.is_empty() {
@@ -2169,8 +2321,9 @@ impl LumaglowApp {
                 },
             );
         }
+        self.request_cover_if_needed(track);
         let art = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::splat(40.0));
-        paint_cover_art(ui.painter(), art, track, 8.0);
+        self.draw_track_cover(ui.painter(), art, track, 8.0);
         ui.painter().text(
             Pos2::new(art.right() + 12.0, rect.top() + 20.0),
             egui::Align2::LEFT_CENTER,
@@ -2291,7 +2444,7 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
 
 fn settings_card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
     Frame::none()
-        .fill(glass_fill(18))
+        .fill(Color32::from_rgba_unmultiplied(16, 15, 28, 178))
         .stroke(glass_stroke(28))
         .rounding(Rounding::same(14.0))
         .inner_margin(Margin::same(16.0))
