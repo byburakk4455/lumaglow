@@ -222,21 +222,29 @@ pub fn paint_icon(painter: &Painter, icon: VecIcon, center: Pos2, size: f32, col
                 st,
             );
         }
-        VecIcon::Heart | VecIcon::HeartOutline => {
-            let filled = icon == VecIcon::Heart;
-            let pts: Vec<Pos2> = (0..28)
+        VecIcon::Heart => {
+            let lobe_r = r * 0.44;
+            let lc = Pos2::new(center.x - lobe_r * 0.88, center.y - r * 0.22);
+            let rc = Pos2::new(center.x + lobe_r * 0.88, center.y - r * 0.22);
+            painter.circle_filled(lc, lobe_r, color);
+            painter.circle_filled(rc, lobe_r, color);
+            let tri = vec![
+                Pos2::new(lc.x - lobe_r * 0.90, lc.y + lobe_r * 0.36),
+                Pos2::new(rc.x + lobe_r * 0.90, rc.y + lobe_r * 0.36),
+                Pos2::new(center.x, center.y + r * 0.82),
+            ];
+            painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+        }
+        VecIcon::HeartOutline => {
+            let pts: Vec<Pos2> = (0..32)
                 .map(|i| {
-                    let t = (i as f32 / 28.0) * TAU;
+                    let t = (i as f32 / 32.0) * TAU;
                     let x = 16.0 * t.sin().powi(3);
                     let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
                     Pos2::new(center.x + x * (r / 17.5), center.y + y * (r / 17.5) + r * 0.08)
                 })
                 .collect();
-            if filled {
-                painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-            } else {
-                painter.add(egui::Shape::closed_line(pts, st));
-            }
+            painter.add(egui::Shape::closed_line(pts, st));
         }
         VecIcon::Clock => {
             painter.circle_stroke(center, r * 0.82, st);
@@ -332,16 +340,23 @@ pub fn paint_icon(painter: &Painter, icon: VecIcon, center: Pos2, size: f32, col
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         VecIcon::Shuffle => {
-            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y + r * 0.42), Pos2::new(center.x + r * 0.78, center.y - r * 0.42)], st);
-            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y - r * 0.42), Pos2::new(center.x - r * 0.16, center.y - r * 0.08)], st);
-            painter.line_segment([Pos2::new(center.x + r * 0.16, center.y + r * 0.08), Pos2::new(center.x + r * 0.78, center.y + r * 0.42)], st);
-            painter.line_segment([Pos2::new(center.x + r * 0.46, center.y - r * 0.68), Pos2::new(center.x + r * 0.78, center.y - r * 0.42)], st);
-            painter.line_segment([Pos2::new(center.x + r * 0.46, center.y + r * 0.68), Pos2::new(center.x + r * 0.78, center.y + r * 0.42)], st);
+            // Crossing paths
+            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y + r * 0.42), Pos2::new(center.x + r * 0.68, center.y - r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y - r * 0.42), Pos2::new(center.x - r * 0.14, center.y - r * 0.08)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.14, center.y + r * 0.08), Pos2::new(center.x + r * 0.68, center.y + r * 0.42)], st);
+            // Upper arrowhead
+            painter.line_segment([Pos2::new(center.x + r * 0.42, center.y - r * 0.66), Pos2::new(center.x + r * 0.74, center.y - r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.42, center.y - r * 0.18), Pos2::new(center.x + r * 0.74, center.y - r * 0.42)], st);
+            // Lower arrowhead
+            painter.line_segment([Pos2::new(center.x + r * 0.42, center.y + r * 0.18), Pos2::new(center.x + r * 0.74, center.y + r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.42, center.y + r * 0.66), Pos2::new(center.x + r * 0.74, center.y + r * 0.42)], st);
         }
         VecIcon::Repeat => {
-            let rr = Rect::from_center_size(center, Vec2::new(r * 1.56, r * 1.12));
-            painter.rect_stroke(rr, Rounding::same(r * 0.42), st);
-            painter.line_segment([Pos2::new(rr.right() - r * 0.25, rr.top() - r * 0.25), Pos2::new(rr.right() - r * 0.02, rr.top())], st);
+            let rr = Rect::from_center_size(center, Vec2::new(r * 1.48, r * 1.02));
+            painter.rect_stroke(rr, Rounding::same(r * 0.36), st);
+            // Top-right arrowhead
+            painter.line_segment([Pos2::new(rr.left() + r * 0.30, rr.top() - r * 0.24), Pos2::new(rr.left() + r * 0.60, rr.top())], st);
+            painter.line_segment([Pos2::new(rr.left() + r * 0.30, rr.top() + r * 0.24), Pos2::new(rr.left() + r * 0.60, rr.top())], st);
         }
         VecIcon::Queue => {
             for dy in [-0.46, 0.0, 0.46] {

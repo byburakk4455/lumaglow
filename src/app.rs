@@ -72,6 +72,8 @@ impl LumaglowApp {
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = Some(text_primary());
         visuals.panel_fill = Color32::TRANSPARENT;
+        visuals.window_stroke = Stroke::NONE;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(0.0_f32, Color32::TRANSPARENT);
         visuals.window_fill = Color32::from_rgba_unmultiplied(18, 16, 30, 240);
         visuals.widgets.inactive.bg_fill = glass_fill(18);
         visuals.widgets.hovered.bg_fill = glass_fill(34);
@@ -799,7 +801,8 @@ impl eframe::App for LumaglowApp {
 
         // Floating Bottom Player Bar
         egui::TopBottomPanel::bottom("player_bar")
-            .exact_height(86.0)
+            .exact_height(96.0)
+            .show_separator_line(false)
             .frame(Frame::none().inner_margin(Margin {
                 left: 12.0,
                 right: 12.0,
@@ -1761,117 +1764,151 @@ impl LumaglowApp {
         };
 
         Frame::none()
-            .fill(Color32::from_rgba_unmultiplied(14, 14, 26, 200))
+            .fill(Color32::from_rgba_unmultiplied(14, 14, 26, 205))
             .stroke(glass_stroke(34))
             .rounding(Rounding::same(22.0))
-            .inner_margin(Margin::symmetric(16.0, 10.0))
+            .inner_margin(Margin::symmetric(16.0, 8.0))
             .show(ui, |ui| {
+                let inner_w = ui.available_width();
+                let inner_h = ui.available_height();
+                let left_w = (inner_w * 0.27).clamp(210.0, 290.0);
+                let right_w = (inner_w * 0.24).clamp(200.0, 260.0);
+                let center_w = (inner_w - left_w - right_w - 16.0).max(240.0);
+
                 ui.horizontal_centered(|ui| {
-                    // Left: mini cover + title/artist + heart
-                    let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    self.request_cover_if_needed(&track);
-                    self.draw_track_cover(ui.painter(), art_rect, &track, 10.0);
-                    if art_resp.on_hover_text("Open Now Playing").clicked() {
-                        self.navigate(Page::NowPlaying);
-                    }
+                    // LEFT: album art + title/artist + heart
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, inner_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                            self.request_cover_if_needed(&track);
+                            self.draw_track_cover(ui.painter(), art_rect, &track, 10.0);
+                            if art_resp.on_hover_text("Open Now Playing").clicked() {
+                                self.navigate(Page::NowPlaying);
+                            }
 
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(180.0);
-                        ui.label(RichText::new(&track.title).strong().size(13.5).color(Color32::WHITE));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&track.artist).size(11.5).color(text_muted()));
-                            if let Some(bpm) = track.bpm {
-                                ui.label(
-                                    RichText::new(format!("{bpm} BPM"))
-                                        .size(10.0)
-                                        .color(text_muted()),
+                            ui.add_space(6.0);
+                            let info_w = (left_w - 98.0).max(90.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(info_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&track.title).strong().size(13.5).color(Color32::WHITE),
+                                    )
+                                    .truncate(),
                                 );
-                            }
-                        });
-                    });
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&track.artist).size(11.5).color(text_muted()))
+                                            .truncate(),
+                                    );
+                                    if let Some(bpm) = track.bpm {
+                                        ui.label(RichText::new(format!("{bpm} BPM")).size(10.0).color(text_muted()));
+                                    }
+                                });
+                            });
 
-                    if icon_pill_btn(
-                        ui,
-                        if track.liked { VecIcon::Heart } else { VecIcon::HeartOutline },
-                        28.0,
-                        if track.liked { Color32::from_rgb(248, 122, 180) } else { text_primary() },
-                    )
-                    .clicked()
-                    {
-                        self.toggle_like(&track.id);
-                    }
-
-                    // Center: transport controls + seek bar
-                    let center_w = (ui.available_width() - 255.0).max(260.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(center_w);
-                        ui.horizontal(|ui| {
-                            let pad = ((center_w - 196.0) * 0.5).max(0.0);
-                            ui.add_space(pad);
-                            let sh_col = if self.shuffle { self.current_palette.accent_c() } else { text_muted() };
-                            if icon_pill_btn(ui, VecIcon::Shuffle, 26.0, sh_col).clicked() {
-                                self.shuffle = !self.shuffle;
-                            }
-                            if icon_pill_btn(ui, VecIcon::Prev, 28.0, text_primary()).clicked() {
-                                self.play_prev(now);
-                            }
-                            if accent_icon_circle_btn(
+                            if icon_pill_btn(
                                 ui,
-                                if self.is_playing { VecIcon::Pause } else { VecIcon::Play },
-                                38.0,
-                                self.current_palette.accent_c(),
-                                Color32::from_rgb(16, 14, 28),
+                                if track.liked { VecIcon::Heart } else { VecIcon::HeartOutline },
+                                28.0,
+                                if track.liked { Color32::from_rgb(248, 122, 180) } else { text_primary() },
                             )
                             .clicked()
                             {
-                                self.toggle_play();
+                                self.toggle_like(&track.id);
                             }
-                            if icon_pill_btn(ui, VecIcon::Next, 28.0, text_primary()).clicked() {
-                                self.play_next(now);
-                            }
-                            let rp_col = if self.repeat { self.current_palette.accent_c() } else { text_muted() };
-                            if icon_pill_btn(ui, VecIcon::Repeat, 26.0, rp_col).clicked() {
-                                self.repeat = !self.repeat;
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format_time(self.elapsed_secs)).size(10.5).color(text_muted()));
-                            let mut pos = self.elapsed_secs;
-                            let sw = (center_w - 86.0).max(120.0);
-                            if thin_slider(ui, &mut pos, 0.0..=track.duration_secs.max(1.0), sw, Color32::WHITE) {
-                                self.elapsed_secs = pos;
-                            }
-                            ui.label(RichText::new(format_time(track.duration_secs)).size(10.5).color(text_muted()));
-                        });
-                    });
+                        },
+                    );
 
-                    // Right: mini glow ring + lyrics + queue + cinema + volume
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut vol = self.config.volume;
-                        if thin_slider(ui, &mut vol, 0.0..=1.0, 74.0, Color32::WHITE) {
-                            self.config.volume = vol;
-                            self.audio.set_volume(vol);
-                            self.save_cfg();
-                        }
-                        let (vr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), VecIcon::Volume, vr.center(), 14.0, text_muted());
-                        if icon_pill_btn(ui, VecIcon::Queue, 26.0, text_primary()).on_hover_text("Queue").clicked() {
-                            self.show_queue_drawer = !self.show_queue_drawer;
-                        }
-                        if icon_pill_btn(ui, VecIcon::Mic, 26.0, text_primary()).on_hover_text("Lyrics Split").clicked() {
-                            self.config.player_look = PlayerLook::LyricsSplit;
-                            self.navigate(Page::NowPlaying);
-                        }
-                        if icon_pill_btn(ui, VecIcon::Sparkle, 26.0, text_primary()).on_hover_text("Cinema Mode").clicked() {
-                            self.cinema_mode = true;
-                        }
-                        let (ring_rect, ring_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                        paint_glow_ring(ui.painter(), ring_rect.center(), 10.0, &self.current_palette, now, self.is_playing, None);
-                        if ring_resp.on_hover_text("Now Playing").clicked() {
-                            self.navigate(Page::NowPlaying);
-                        }
-                    });
+                    // CENTER: transport buttons strictly centered above the seek bar
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(center_w, inner_h),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+                            let btns_w = 26.0 + 8.0 + 28.0 + 8.0 + 36.0 + 8.0 + 28.0 + 8.0 + 26.0;
+                            ui.horizontal(|ui| {
+                                ui.add_space(((center_w - btns_w) * 0.5).max(0.0));
+                                let sh_col = if self.shuffle { self.current_palette.accent_c() } else { text_muted() };
+                                if icon_pill_btn(ui, VecIcon::Shuffle, 26.0, sh_col).clicked() {
+                                    self.shuffle = !self.shuffle;
+                                }
+                                if icon_pill_btn(ui, VecIcon::Prev, 28.0, text_primary()).clicked() {
+                                    self.play_prev(now);
+                                }
+                                if accent_icon_circle_btn(
+                                    ui,
+                                    if self.is_playing { VecIcon::Pause } else { VecIcon::Play },
+                                    36.0,
+                                    self.current_palette.accent_c(),
+                                    Color32::from_rgb(16, 14, 28),
+                                )
+                                .clicked()
+                                {
+                                    self.toggle_play();
+                                }
+                                if icon_pill_btn(ui, VecIcon::Next, 28.0, text_primary()).clicked() {
+                                    self.play_next(now);
+                                }
+                                let rp_col = if self.repeat { self.current_palette.accent_c() } else { text_muted() };
+                                if icon_pill_btn(ui, VecIcon::Repeat, 26.0, rp_col).clicked() {
+                                    self.repeat = !self.repeat;
+                                }
+                            });
+
+                            let bar_w = (center_w * 0.90).clamp(180.0, 440.0);
+                            let time_w = 32.0;
+                            let slider_w = (bar_w - time_w * 2.0 - 16.0).max(80.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(((center_w - bar_w) * 0.5).max(0.0));
+                                ui.add_sized(
+                                    [time_w, 14.0],
+                                    egui::Label::new(RichText::new(format_time(self.elapsed_secs)).size(10.5).color(text_muted())),
+                                );
+                                let mut pos = self.elapsed_secs;
+                                if thin_slider(ui, &mut pos, 0.0..=track.duration_secs.max(1.0), slider_w, Color32::WHITE) {
+                                    self.elapsed_secs = pos;
+                                }
+                                ui.add_sized(
+                                    [time_w, 14.0],
+                                    egui::Label::new(RichText::new(format_time(track.duration_secs)).size(10.5).color(text_muted())),
+                                );
+                            });
+                        },
+                    );
+
+                    // RIGHT: glow ring + cinema + lyrics + queue + volume
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(right_w, inner_h),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            let mut vol = self.config.volume;
+                            if thin_slider(ui, &mut vol, 0.0..=1.0, 68.0, Color32::WHITE) {
+                                self.config.volume = vol;
+                                self.audio.set_volume(vol);
+                                self.save_cfg();
+                            }
+                            let (vr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon(ui.painter(), VecIcon::Volume, vr.center(), 14.0, text_muted());
+                            if icon_pill_btn(ui, VecIcon::Queue, 26.0, text_primary()).on_hover_text("Queue").clicked() {
+                                self.show_queue_drawer = !self.show_queue_drawer;
+                            }
+                            if icon_pill_btn(ui, VecIcon::Mic, 26.0, text_primary()).on_hover_text("Lyrics Split").clicked() {
+                                self.config.player_look = PlayerLook::LyricsSplit;
+                                self.navigate(Page::NowPlaying);
+                            }
+                            if icon_pill_btn(ui, VecIcon::Sparkle, 26.0, text_primary()).on_hover_text("Cinema Mode").clicked() {
+                                self.cinema_mode = true;
+                            }
+                            let (ring_rect, ring_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            paint_glow_ring(ui.painter(), ring_rect.center(), 10.0, &self.current_palette, now, self.is_playing, None);
+                            if ring_resp.on_hover_text("Now Playing").clicked() {
+                                self.navigate(Page::NowPlaying);
+                            }
+                        },
+                    );
                 });
             });
     }
