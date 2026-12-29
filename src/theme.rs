@@ -22,113 +22,121 @@ pub fn text_muted() -> Color32 {
     Color32::from_rgba_unmultiplied(220, 220, 240, 155)
 }
 
-/// Draw the full-window ambient vertical/diagonal gradient driven by the active cover palette.
-pub fn paint_ambient_bg(painter: &Painter, rect: Rect, palette: &Palette, time: f64, intensity: f32) {
-    let p = palette.primary_c();
-    let s = palette.secondary_c();
-    let g = palette.glow_c();
-
-    let mut mesh = Mesh::default();
-    let tl = Color32::from_rgb(
-        ((p.r() as f32) * (0.68 + 0.25 * intensity)).min(255.0) as u8,
-        ((p.g() as f32) * (0.68 + 0.25 * intensity)).min(255.0) as u8,
-        ((p.b() as f32) * (0.68 + 0.25 * intensity)).min(255.0) as u8,
-    );
-    let tr = Color32::from_rgb(
-        ((g.r() as f32 * 0.32 + s.r() as f32 * 0.68)).min(255.0) as u8,
-        ((g.g() as f32 * 0.32 + s.g() as f32 * 0.68)).min(255.0) as u8,
-        ((g.b() as f32 * 0.32 + s.b() as f32 * 0.68)).min(255.0) as u8,
-    );
-    let bl = Color32::from_rgb(
-        (s.r() as f32 * 0.65) as u8,
-        (s.g() as f32 * 0.65) as u8,
-        (s.b() as f32 * 0.65) as u8,
-    );
-    let br = Color32::from_rgb(
-        (s.r() as f32 * 0.55) as u8,
-        (s.g() as f32 * 0.55) as u8,
-        (s.b() as f32 * 0.55) as u8,
-    );
-
-    mesh.colored_vertex(rect.left_top(), tl);
-    mesh.colored_vertex(rect.right_top(), tr);
-    mesh.colored_vertex(rect.right_bottom(), br);
-    mesh.colored_vertex(rect.left_bottom(), bl);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(mesh);
-
-    // Subtle soft radial glow wash breathing gently.
-    let drift_x = (time as f32 * 0.17).sin() * rect.width() * 0.08;
-    let drift_y = (time as f32 * 0.13).cos() * rect.height() * 0.06;
-    paint_soft_orb(
-        painter,
-        Pos2::new(rect.center().x + rect.width() * 0.18 + drift_x, rect.center().y - rect.height() * 0.15 + drift_y),
-        rect.width().max(rect.height()) * 0.42,
-        g,
-        (36.0 * intensity).clamp(0.0, 90.0) as u8,
-    );
-    paint_soft_orb(
-        painter,
-        Pos2::new(rect.left() + rect.width() * 0.22 - drift_x * 0.7, rect.bottom() - rect.height() * 0.22),
-        rect.width().max(rect.height()) * 0.36,
-        palette.accent_c(),
-        (24.0 * intensity).clamp(0.0, 70.0) as u8,
-    );
+/// Cached 64x36 GPU texture for silky-smooth, zero-lag ambient gradients.
+/// Replaces hundreds of full-screen overlapping triangles with ONE single textured quad per frame.
+pub struct AmbientBgCache {
+    texture: Option<egui::TextureHandle>,
+    last_key: ([u8; 3], [u8; 3], [u8; 3], u8),
 }
 
-/// Smooth GPU-interpolated radial glow mesh (zero concentric banding).
+impl Default for AmbientBgCache {
+    fn default() -> Self {
+        Self {
+            texture: None,
+            last_key: ([0; 3], [0; 3], [0; 3], 0),
+        }
+    }
+}
+
+impl AmbientBgCache {
+    pub fn paint(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect, palette: &Palette, intensity: f32) {
+        let q = |c: [u8; 3]| [c[0] & 0xFC, c[1] & 0xFC, c[2] & 0xFC];
+        let qi = (intensity.clamp(0.0, 1.5) * 20.0) as u8;
+        let key = (q(palette.primary), q(palette.secondary), q(palette.glow), qi);
+
+        if self.texture.is_none() || self.last_key != key {
+            let w = 64usize;
+            let h = 36usize;
+            let mut pixels = Vec::with_capacity(w * h);
+
+            let p = palette.primary_c();
+            let s = palette.secondary_c();
+            let g = palette.glow_c();
+            let a = palette.accent_c();
+            let k = intensity.clamp(0.0, 1.4);
+
+            for y in 0..h {
+                let fy = y as f32 / (h - 1) as f32;
+                for x in 0..w {
+                    let fx = x as f32 / (w - 1) as f32;
+
+                    // Base smooth diagonal gradient
+                    let mut r = p.r() as f32 * (1.0 - fy) * (0.72 + 0.28 * (1.0 - fx))
+                        + s.r() as f32 * fy * 0.72;
+                    let mut gr = p.g() as f32 * (1.0 - fy) * (0.72 + 0.28 * (1.0 - fx))
+                        + s.g() as f32 * fy * 0.72;
+                    let mut b = p.b() as f32 * (1.0 - fy) * (0.72 + 0.28 * (1.0 - fx))
+                        + s.b() as f32 * fy * 0.72;
+
+                    // Soft upper-right Gaussian glow orb
+                    let dx1 = (fx - 0.72) * 1.15;
+                    let dy1 = (fy - 0.30) * 1.35;
+                    let w1 = (-(dx1 * dx1 + dy1 * dy1) * 3.8).exp() * 0.42 * k;
+                    r += g.r() as f32 * w1;
+                    gr += g.g() as f32 * w1;
+                    b += g.b() as f32 * w1;
+
+                    // Soft lower-left accent wash
+                    let dx2 = (fx - 0.20) * 1.2;
+                    let dy2 = (fy - 0.78) * 1.4;
+                    let w2 = (-(dx2 * dx2 + dy2 * dy2) * 4.2).exp() * 0.26 * k;
+                    r += a.r() as f32 * w2;
+                    gr += a.g() as f32 * w2;
+                    b += a.b() as f32 * w2;
+
+                    pixels.push(Color32::from_rgb(
+                        r.clamp(8.0, 255.0) as u8,
+                        gr.clamp(8.0, 255.0) as u8,
+                        b.clamp(12.0, 255.0) as u8,
+                    ));
+                }
+            }
+
+            let image = egui::ColorImage { size: [w, h], pixels };
+            match &mut self.texture {
+                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    self.texture = Some(ctx.load_texture(
+                        "ambient_bg_tex",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            self.last_key = key;
+        }
+
+        if let Some(tex) = &self.texture {
+            painter.image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+/// Fast single-ring radial glow fan (16 triangles instead of 336 — 21x faster!).
 pub fn paint_soft_orb(painter: &Painter, center: Pos2, radius: f32, color: Color32, max_alpha: u8) {
     if radius <= 1.0 || max_alpha == 0 {
         return;
     }
     let mut mesh = Mesh::default();
-    let rings: &[(f32, f32)] = &[
-        (0.28, 0.78),
-        (0.55, 0.42),
-        (0.80, 0.14),
-        (1.00, 0.00),
-    ];
-    let segs = 48usize;
-
-    // Vertex 0: center
+    let segs = 16usize;
     mesh.colored_vertex(center, with_alpha(color, max_alpha));
-
-    // Ring vertices
-    for &(rf, af) in rings {
-        let r = radius * rf;
-        let a = (max_alpha as f32 * af).clamp(0.0, 255.0) as u8;
-        let vc = with_alpha(color, a);
-        for i in 0..segs {
-            let ang = (i as f32 / segs as f32) * TAU;
-            mesh.colored_vertex(
-                Pos2::new(center.x + ang.cos() * r, center.y + ang.sin() * r),
-                vc,
-            );
-        }
+    let outer = with_alpha(color, 0);
+    for i in 0..segs {
+        let ang = (i as f32 / segs as f32) * TAU;
+        mesh.colored_vertex(
+            Pos2::new(center.x + ang.cos() * radius, center.y + ang.sin() * radius),
+            outer,
+        );
     }
-
-    // Center fan triangles to ring 0
     for i in 0..segs {
         let next = (i + 1) % segs;
         mesh.add_triangle(0, (1 + i) as u32, (1 + next) as u32);
     }
-
-    // Quads between subsequent rings
-    for ring_idx in 0..(rings.len() - 1) {
-        let base_a = 1 + ring_idx * segs;
-        let base_b = 1 + (ring_idx + 1) * segs;
-        for i in 0..segs {
-            let next = (i + 1) % segs;
-            let a0 = (base_a + i) as u32;
-            let a1 = (base_a + next) as u32;
-            let b0 = (base_b + i) as u32;
-            let b1 = (base_b + next) as u32;
-            mesh.add_triangle(a0, b0, a1);
-            mesh.add_triangle(a1, b0, b1);
-        }
-    }
-
     painter.add(mesh);
 }
 
@@ -156,7 +164,6 @@ pub enum VecIcon {
     Queue,
     Mic,
     Volume,
-    #[allow(dead_code)]
     Close,
 }
 
@@ -396,16 +403,16 @@ pub fn paint_ambient_bubbles(painter: &Painter, rect: Rect, palette: &Palette, t
     }
 }
 
-/// Draw subtle floating ambient particles for Cinema mode.
+/// Draw subtle lightweight floating ambient particles for Cinema mode.
 pub fn paint_particles(painter: &Painter, rect: Rect, color: Color32, time: f64) {
-    for i in 0..14 {
+    for i in 0..10 {
         let fi = i as f32;
-        let fx = ((fi * 73.13).sin() * 0.5 + 0.5 + (time as f32 * 0.012 * (1.0 + (i % 3) as f32 * 0.3))).fract();
-        let fy = ((fi * 19.7).cos() * 0.5 + 0.5 - (time as f32 * 0.015 * (1.0 + (i % 2) as f32 * 0.4))).rem_euclid(1.0);
+        let fx = ((fi * 73.13).sin() * 0.5 + 0.5 + (time as f32 * 0.010 * (1.0 + (i % 3) as f32 * 0.3))).fract();
+        let fy = ((fi * 19.7).cos() * 0.5 + 0.5 - (time as f32 * 0.012 * (1.0 + (i % 2) as f32 * 0.4))).rem_euclid(1.0);
         let pos = Pos2::new(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
-        let r = 2.0 + (i % 4) as f32 * 1.6;
-        paint_soft_orb(painter, pos, r * 4.5, color, 48);
-        painter.circle_filled(pos, r, Color32::from_rgba_unmultiplied(255, 255, 255, 110));
+        let r = 2.0 + (i % 4) as f32 * 1.4;
+        painter.circle_filled(pos, r * 3.0, with_alpha(color, 26));
+        painter.circle_filled(pos, r, Color32::from_rgba_unmultiplied(255, 255, 255, 95));
     }
 }
 
@@ -442,7 +449,7 @@ pub fn paint_cover_art(painter: &Painter, rect: Rect, track: &Track, rounding: f
             let horizon = rect.top() + h * 0.56;
             let sun_r = w.min(h) * 0.18;
             let sun_c = Pos2::new(rect.center().x, horizon - sun_r * 0.85);
-            paint_soft_orb(&clip, sun_c, sun_r * 2.2, a, 95);
+            clip.circle_filled(sun_c, sun_r * 1.55, with_alpha(a, 52));
             clip.circle_filled(sun_c, sun_r, Color32::from_rgb(255, 232, 198));
             clip.rect_filled(
                 Rect::from_min_max(Pos2::new(rect.left(), horizon), rect.right_bottom()),
@@ -518,7 +525,7 @@ pub fn paint_cover_art(painter: &Painter, rect: Rect, track: &Track, rounding: f
                     clip.rect_filled(cell, Rounding::ZERO, with_alpha(col, 155));
                 }
             }
-            paint_soft_orb(&clip, rect.center(), w * 0.5, a, 55);
+            clip.circle_filled(rect.center(), w * 0.42, with_alpha(a, 34));
         }
     }
 

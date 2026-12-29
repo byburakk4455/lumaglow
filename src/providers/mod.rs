@@ -1,5 +1,6 @@
 pub mod local;
 pub mod spotify;
+pub mod spotify_desktop;
 pub mod ytdlp;
 
 use crate::models::Source;

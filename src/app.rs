@@ -6,11 +6,11 @@ use crate::models::{
     AppConfig, BgMessage, CinemaStyle, HomeFilter, LibraryFilter, LyricLine, Page, Palette,
     PlayerLook, Playlist, PlaylistKind, Source, Track, APP_NAME,
 };
-use crate::providers::{self, local, spotify, ytdlp};
+use crate::providers::{self, local, spotify, spotify_desktop::{self, DesktopMediaKey}, ytdlp};
 use crate::theme::{
-    self, format_time, glass_fill, glass_stroke, paint_ambient_bg, paint_ambient_bubbles,
-    paint_cover_art, paint_glow_ring, paint_icon, paint_particles, paint_vinyl_turntable,
-    text_muted, text_primary, thin_slider, with_alpha, VecIcon,
+    self, format_time, glass_fill, glass_stroke, paint_ambient_bubbles, paint_cover_art,
+    paint_glow_ring, paint_icon, paint_particles, paint_vinyl_turntable, text_muted,
+    text_primary, thin_slider, with_alpha, AmbientBgCache, VecIcon,
 };
 use chrono::Local;
 use eframe::egui::{
@@ -40,6 +40,8 @@ pub struct LumaglowApp {
     last_frame: Instant,
 
     current_palette: Palette,
+    bg_cache: AmbientBgCache,
+    spotify_desktop_active: bool,
     page: Page,
     history: Vec<Page>,
     history_idx: usize,
@@ -103,6 +105,8 @@ impl LumaglowApp {
             elapsed_secs: 42.0,
             last_frame: Instant::now(),
             current_palette: initial_palette,
+            bg_cache: AmbientBgCache::default(),
+            spotify_desktop_active: false,
             page: Page::Home,
             history: vec![Page::Home],
             history_idx: 0,
@@ -139,6 +143,24 @@ impl LumaglowApp {
         thread::spawn(move || {
             let _ = tx_c.send(BgMessage::YtDlpCheck(ytdlp::check_version(&ytdlp_bin)));
         });
+
+        // Automatic zero-token Spotify Desktop watcher (Windows)
+        if app.config.auto_spotify_desktop {
+            let tx_s = app.tx.clone();
+            thread::spawn(move || {
+                let mut last: Option<(String, String)> = None;
+                loop {
+                    let current = spotify_desktop::poll_current_track().map(|s| (s.artist, s.title));
+                    if current != last {
+                        last = current.clone();
+                        if tx_s.send(BgMessage::SpotifyDesktopTrack(current)).is_err() {
+                            break;
+                        }
+                    }
+                    thread::sleep(std::time::Duration::from_millis(1800));
+                }
+            });
+        }
 
         app
     }
@@ -255,6 +277,10 @@ impl LumaglowApp {
 
     fn toggle_play(&mut self) {
         self.is_playing = !self.is_playing;
+        if self.spotify_desktop_active {
+            spotify_desktop::send_media_key(DesktopMediaKey::PlayPause);
+            return;
+        }
         if self.is_playing {
             self.audio.resume();
         } else {
@@ -263,6 +289,11 @@ impl LumaglowApp {
     }
 
     fn play_next(&mut self, now: f64) {
+        if self.spotify_desktop_active {
+            spotify_desktop::send_media_key(DesktopMediaKey::Next);
+            self.set_toast("Skipped on Spotify Desktop", now);
+            return;
+        }
         if self.queue.is_empty() {
             return;
         }
@@ -282,6 +313,11 @@ impl LumaglowApp {
     }
 
     fn play_prev(&mut self, now: f64) {
+        if self.spotify_desktop_active {
+            spotify_desktop::send_media_key(DesktopMediaKey::Prev);
+            self.set_toast("Previous track on Spotify Desktop", now);
+            return;
+        }
         if self.queue.is_empty() {
             return;
         }
@@ -413,6 +449,50 @@ impl LumaglowApp {
                     }
                     self.set_toast(format!("Scanned {count} local tracks from {dir}"), now);
                 }
+                BgMessage::SpotifyDesktopTrack(maybe) => {
+                    if let Some((artist, title)) = maybe {
+                        let id = format!("spotify-desktop:{artist}-{title}");
+                        if !self.tracks.iter().any(|t| t.id == id) {
+                            self.tracks.insert(
+                                0,
+                                Track {
+                                    palette: Palette::from_seed(&format!("{title}{artist}")),
+                                    id: id.clone(),
+                                    title: title.clone(),
+                                    artist: artist.clone(),
+                                    album: "Spotify Desktop".to_string(),
+                                    duration_secs: 210.0,
+                                    source: Source::Spotify,
+                                    bpm: None,
+                                    local_path: None,
+                                    uri: None,
+                                    cover_url: None,
+                                    liked: false,
+                                    demo_lyrics: Vec::new(),
+                                },
+                            );
+                        }
+                        self.spotify_desktop_active = true;
+                        self.current_track_id = Some(id.clone());
+                        self.elapsed_secs = 0.0;
+                        self.is_playing = true;
+                        self.set_toast(format!("Spotify Desktop: {artist} - {title}"), now);
+
+                        if !self.lyrics_cache.contains_key(&id) {
+                            let tx = self.tx.clone();
+                            let tid = id.clone();
+                            thread::spawn(move || {
+                                let res = lyrics::fetch_lyrics(&artist, &title);
+                                let _ = tx.send(BgMessage::LyricsLoaded {
+                                    track_id: tid,
+                                    lyrics: res,
+                                });
+                            });
+                        }
+                    } else {
+                        self.spotify_desktop_active = false;
+                    }
+                }
                 BgMessage::SpotifyTokenReady {
                     access_token,
                     refresh_token,
@@ -508,9 +588,12 @@ impl eframe::App for LumaglowApp {
                     }
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            // Fast 60 FPS only when an animated view is visible; lightweight 12 FPS on list views
+            let animated_view = self.cinema_mode || self.page == Page::Home || self.page == Page::NowPlaying;
+            let delay_ms = if animated_view { 33 } else { 120 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(delay_ms));
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
 
         // Fullscreen Cinema Mode shortcut (Esc to exit, Space play/pause).
@@ -521,7 +604,7 @@ impl eframe::App for LumaglowApp {
             self.toggle_play();
         }
 
-        // Full-window dynamic ambient background painter.
+        // Full-window cached GPU ambient background (1 textured quad per frame — 0 lag!)
         let screen_rect = ctx.screen_rect();
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         let glow_strength = if self.config.afterglow_enabled {
@@ -529,7 +612,7 @@ impl eframe::App for LumaglowApp {
         } else {
             0.22
         };
-        paint_ambient_bg(&bg_painter, screen_rect, &self.current_palette, now, glow_strength);
+        self.bg_cache.paint(ctx, &bg_painter, screen_rect, &self.current_palette, glow_strength);
 
         if self.cinema_mode {
             self.render_cinema_mode(ctx, screen_rect, now);
@@ -943,11 +1026,11 @@ impl LumaglowApp {
 
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("✦ Surprise me").size(13.0).color(text_primary()))
+                        egui::Button::new(RichText::new("Surprise me").size(13.0).color(text_primary()))
                             .fill(glass_fill(26))
                             .stroke(glass_stroke(36))
                             .rounding(Rounding::same(18.0))
-                            .min_size(Vec2::new(112.0, 34.0)),
+                            .min_size(Vec2::new(104.0, 34.0)),
                     )
                     .clicked()
                 {
@@ -976,11 +1059,11 @@ impl LumaglowApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(if ag_on { "★ Afterglow" } else { "☆ Afterglow" })
-                                .size(13.0)
+                            RichText::new(if ag_on { "Afterglow ON" } else { "Afterglow OFF" })
+                                .size(12.5)
                                 .color(if ag_on { Color32::WHITE } else { text_muted() }),
                         )
-                        .fill(if ag_on { glass_fill(44) } else { glass_fill(20) })
+                        .fill(if ag_on { with_alpha(self.current_palette.accent_c(), 72) } else { glass_fill(20) })
                         .stroke(glass_stroke(38))
                         .rounding(Rounding::same(18.0))
                         .min_size(Vec2::new(108.0, 34.0)),
@@ -1144,7 +1227,7 @@ impl LumaglowApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("From {}", track.album)).size(12.5).color(text_muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if filter_chip(ui, "✦ Cinema", false).clicked() {
+                if filter_chip(ui, "Cinema", false).clicked() {
                     self.cinema_mode = true;
                 }
                 for look in PlayerLook::all().iter().rev() {
@@ -1338,7 +1421,13 @@ impl LumaglowApp {
             .show(ctx, |ui| {
                 // Exit & style switcher bar
                 ui.horizontal(|ui| {
-                    if filter_chip(ui, "✕ Exit Cinema (Esc)", false).clicked() {
+                    if icon_pill_btn(ui, VecIcon::Close, 28.0, text_primary())
+                        .on_hover_text("Exit Cinema (Esc)")
+                        .clicked()
+                    {
+                        self.cinema_mode = false;
+                    }
+                    if filter_chip(ui, "Exit Cinema (Esc)", false).clicked() {
                         self.cinema_mode = false;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1879,44 +1968,76 @@ impl LumaglowApp {
 
             ui.add_space(12.0);
 
-            // Spotify Account
-            settings_card(ui, "Spotify Integration", |ui| {
-                ui.label(RichText::new("Connect your own Spotify Developer Client ID (OAuth 2.0) or paste an access token to sync Liked Songs, playlists & search.").size(12.0).color(text_muted()));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Client ID:");
-                    ui.add(egui::TextEdit::singleline(&mut self.config.spotify_client_id).desired_width(280.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Access Token:");
-                    ui.add(egui::TextEdit::singleline(&mut self.spotify_token_input).password(true).desired_width(280.0));
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Copy Auth URL").clicked() {
-                        let url = spotify::build_auth_url(
-                            &self.config.spotify_client_id,
-                            &self.config.spotify_redirect_uri,
-                            "lumaglow",
-                        );
-                        ui.output_mut(|o| o.copied_text = url);
-                        self.set_toast("Spotify OAuth URL copied to clipboard", now);
-                    }
-                    if ui.button("Connect & Sync Library").clicked() {
-                        let tok = self.spotify_token_input.trim().to_string();
-                        if tok.is_empty() {
-                            self.set_toast("Please paste a Spotify access token first", now);
+            // Spotify Auto-Sync (Zero Token!)
+            settings_card(ui, "Spotify Desktop (Automatic — No Token Needed)", |ui| {
+                let status_txt = if self.spotify_desktop_active {
+                    "Active: reading live track & controlling installed Spotify Desktop"
+                } else if self.config.auto_spotify_desktop {
+                    "Watching: open Spotify Desktop and play a song to sync automatically"
+                } else {
+                    "Disabled"
+                };
+                ui.label(
+                    RichText::new(status_txt)
+                        .size(12.5)
+                        .color(if self.spotify_desktop_active {
+                            Color32::from_rgb(30, 215, 96)
                         } else {
-                            let tx = self.tx.clone();
-                            thread::spawn(move || {
-                                let name = spotify::fetch_display_name(&tok).ok();
-                                let _ = tx.send(BgMessage::SpotifyTokenReady {
-                                    access_token: tok,
-                                    refresh_token: None,
-                                    display_name: name,
-                                });
-                            });
+                            text_muted()
+                        }),
+                );
+                if ui
+                    .checkbox(
+                        &mut self.config.auto_spotify_desktop,
+                        "Auto-connect to installed Spotify Desktop (Windows media keys)",
+                    )
+                    .changed()
+                {
+                    self.save_cfg();
+                }
+
+                ui.add_space(6.0);
+                ui.collapsing("Advanced: Spotify Web API (optional)", |ui| {
+                    ui.label(
+                        RichText::new("Only needed if you want to import playlists/search from Spotify Web API.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Client ID:");
+                        ui.add(egui::TextEdit::singleline(&mut self.config.spotify_client_id).desired_width(260.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Access Token:");
+                        ui.add(egui::TextEdit::singleline(&mut self.spotify_token_input).password(true).desired_width(260.0));
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy Auth URL").clicked() {
+                            let url = spotify::build_auth_url(
+                                &self.config.spotify_client_id,
+                                &self.config.spotify_redirect_uri,
+                                "lumaglow",
+                            );
+                            ui.output_mut(|o| o.copied_text = url);
+                            self.set_toast("Spotify OAuth URL copied to clipboard", now);
                         }
-                    }
+                        if ui.button("Connect & Sync Library").clicked() {
+                            let tok = self.spotify_token_input.trim().to_string();
+                            if tok.is_empty() {
+                                self.set_toast("Please paste a Spotify access token first", now);
+                            } else {
+                                let tx = self.tx.clone();
+                                thread::spawn(move || {
+                                    let name = spotify::fetch_display_name(&tok).ok();
+                                    let _ = tx.send(BgMessage::SpotifyTokenReady {
+                                        access_token: tok,
+                                        refresh_token: None,
+                                        display_name: name,
+                                    });
+                                });
+                            }
+                        }
+                    });
                 });
             });
 

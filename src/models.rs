@@ -261,6 +261,7 @@ pub struct AppConfig {
     pub spotify_redirect_uri: String,
     pub spotify_access_token: Option<String>,
     pub spotify_refresh_token: Option<String>,
+    pub auto_spotify_desktop: bool,
     pub ytdlp_path: String,
     pub player_look: PlayerLook,
     pub cinema_style: CinemaStyle,
@@ -278,6 +279,7 @@ impl Default for AppConfig {
             spotify_redirect_uri: "http://127.0.0.1:8888/callback".to_string(),
             spotify_access_token: None,
             spotify_refresh_token: None,
+            auto_spotify_desktop: true,
             ytdlp_path: "yt-dlp".to_string(),
             player_look: PlayerLook::GlassCover,
             cinema_style: CinemaStyle::HighlightBlock,
@@ -304,6 +306,7 @@ pub enum BgMessage {
         dir: String,
         tracks: Vec<Track>,
     },
+    SpotifyDesktopTrack(Option<(String, String)>),
     SpotifyTokenReady {
         access_token: String,
         refresh_token: Option<String>,
