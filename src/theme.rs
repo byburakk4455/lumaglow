@@ -77,15 +77,295 @@ pub fn paint_ambient_bg(painter: &Painter, rect: Rect, palette: &Palette, time: 
     );
 }
 
-/// Multi-layer translucent radial orb approximating a Gaussian blur with zero shader overhead.
+/// Smooth GPU-interpolated radial glow mesh (zero concentric banding).
 pub fn paint_soft_orb(painter: &Painter, center: Pos2, radius: f32, color: Color32, max_alpha: u8) {
-    let steps = 10;
-    for i in (1..=steps).rev() {
-        let f = i as f32 / steps as f32;
-        let r = radius * f;
-        let a = ((1.0 - f).powf(1.5) * max_alpha as f32 * 1.4).clamp(0.0, 255.0) as u8;
-        if a > 0 {
-            painter.circle_filled(center, r, with_alpha(color, a));
+    if radius <= 1.0 || max_alpha == 0 {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    let rings: &[(f32, f32)] = &[
+        (0.28, 0.78),
+        (0.55, 0.42),
+        (0.80, 0.14),
+        (1.00, 0.00),
+    ];
+    let segs = 48usize;
+
+    // Vertex 0: center
+    mesh.colored_vertex(center, with_alpha(color, max_alpha));
+
+    // Ring vertices
+    for &(rf, af) in rings {
+        let r = radius * rf;
+        let a = (max_alpha as f32 * af).clamp(0.0, 255.0) as u8;
+        let vc = with_alpha(color, a);
+        for i in 0..segs {
+            let ang = (i as f32 / segs as f32) * TAU;
+            mesh.colored_vertex(
+                Pos2::new(center.x + ang.cos() * r, center.y + ang.sin() * r),
+                vc,
+            );
+        }
+    }
+
+    // Center fan triangles to ring 0
+    for i in 0..segs {
+        let next = (i + 1) % segs;
+        mesh.add_triangle(0, (1 + i) as u32, (1 + next) as u32);
+    }
+
+    // Quads between subsequent rings
+    for ring_idx in 0..(rings.len() - 1) {
+        let base_a = 1 + ring_idx * segs;
+        let base_b = 1 + (ring_idx + 1) * segs;
+        for i in 0..segs {
+            let next = (i + 1) % segs;
+            let a0 = (base_a + i) as u32;
+            let a1 = (base_a + next) as u32;
+            let b0 = (base_b + i) as u32;
+            let b1 = (base_b + next) as u32;
+            mesh.add_triangle(a0, b0, a1);
+            mesh.add_triangle(a1, b0, b1);
+        }
+    }
+
+    painter.add(mesh);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecIcon {
+    Sidebar,
+    ChevronLeft,
+    ChevronRight,
+    Home,
+    Search,
+    Heart,
+    HeartOutline,
+    Clock,
+    Folder,
+    Palette,
+    Settings,
+    Plus,
+    Sparkle,
+    Play,
+    Pause,
+    Prev,
+    Next,
+    Shuffle,
+    Repeat,
+    Queue,
+    Mic,
+    Volume,
+    #[allow(dead_code)]
+    Close,
+}
+
+/// Draw crisp vector icons with `egui::Painter` so no OS/font glyphs turn into `□` boxes.
+pub fn paint_icon(painter: &Painter, icon: VecIcon, center: Pos2, size: f32, color: Color32) {
+    let r = size * 0.42;
+    let sw = (size * 0.105).clamp(1.3, 2.2);
+    let st = Stroke::new(sw, color);
+
+    match icon {
+        VecIcon::Sidebar => {
+            let rect = Rect::from_center_size(center, Vec2::new(r * 2.0, r * 1.65));
+            painter.rect_stroke(rect, Rounding::same(2.2), st);
+            let sx = rect.left() + rect.width() * 0.36;
+            painter.line_segment([Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())], st);
+        }
+        VecIcon::ChevronLeft => {
+            painter.line_segment(
+                [Pos2::new(center.x + r * 0.35, center.y - r * 0.72), Pos2::new(center.x - r * 0.38, center.y)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x - r * 0.38, center.y), Pos2::new(center.x + r * 0.35, center.y + r * 0.72)],
+                st,
+            );
+        }
+        VecIcon::ChevronRight => {
+            painter.line_segment(
+                [Pos2::new(center.x - r * 0.35, center.y - r * 0.72), Pos2::new(center.x + r * 0.38, center.y)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x + r * 0.38, center.y), Pos2::new(center.x - r * 0.35, center.y + r * 0.72)],
+                st,
+            );
+        }
+        VecIcon::Home => {
+            let top = Pos2::new(center.x, center.y - r * 0.85);
+            let left = Pos2::new(center.x - r * 0.88, center.y - r * 0.02);
+            let right = Pos2::new(center.x + r * 0.88, center.y - r * 0.02);
+            painter.line_segment([left, top], st);
+            painter.line_segment([top, right], st);
+            let body = Rect::from_min_max(
+                Pos2::new(center.x - r * 0.62, center.y - r * 0.05),
+                Pos2::new(center.x + r * 0.62, center.y + r * 0.78),
+            );
+            painter.line_segment([body.left_top(), body.left_bottom()], st);
+            painter.line_segment([body.right_top(), body.right_bottom()], st);
+            painter.line_segment([body.left_bottom(), body.right_bottom()], st);
+        }
+        VecIcon::Search => {
+            let c = Pos2::new(center.x - r * 0.16, center.y - r * 0.16);
+            painter.circle_stroke(c, r * 0.60, st);
+            painter.line_segment(
+                [Pos2::new(c.x + r * 0.42, c.y + r * 0.42), Pos2::new(center.x + r * 0.84, center.y + r * 0.84)],
+                st,
+            );
+        }
+        VecIcon::Heart | VecIcon::HeartOutline => {
+            let filled = icon == VecIcon::Heart;
+            let pts: Vec<Pos2> = (0..28)
+                .map(|i| {
+                    let t = (i as f32 / 28.0) * TAU;
+                    let x = 16.0 * t.sin().powi(3);
+                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+                    Pos2::new(center.x + x * (r / 17.5), center.y + y * (r / 17.5) + r * 0.08)
+                })
+                .collect();
+            if filled {
+                painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            } else {
+                painter.add(egui::Shape::closed_line(pts, st));
+            }
+        }
+        VecIcon::Clock => {
+            painter.circle_stroke(center, r * 0.82, st);
+            painter.line_segment([center, Pos2::new(center.x, center.y - r * 0.45)], st);
+            painter.line_segment([center, Pos2::new(center.x + r * 0.36, center.y + r * 0.16)], st);
+        }
+        VecIcon::Folder => {
+            let body = Rect::from_min_max(
+                Pos2::new(center.x - r * 0.86, center.y - r * 0.36),
+                Pos2::new(center.x + r * 0.86, center.y + r * 0.68),
+            );
+            let tab = Rect::from_min_max(
+                Pos2::new(center.x - r * 0.86, center.y - r * 0.66),
+                Pos2::new(center.x - r * 0.10, center.y - r * 0.25),
+            );
+            painter.rect_stroke(tab, Rounding::same(1.5), st);
+            painter.rect_stroke(body, Rounding::same(2.0), st);
+        }
+        VecIcon::Palette => {
+            painter.circle_stroke(center, r * 0.82, st);
+            for (dx, dy) in [(-0.34, -0.22), (0.04, -0.38), (0.36, -0.10), (-0.10, 0.30)] {
+                painter.circle_filled(Pos2::new(center.x + r * dx, center.y + r * dy), r * 0.14, color);
+            }
+        }
+        VecIcon::Settings => {
+            painter.circle_stroke(center, r * 0.42, st);
+            for i in 0..8 {
+                let a = (i as f32 / 8.0) * TAU;
+                let p0 = Pos2::new(center.x + a.cos() * r * 0.56, center.y + a.sin() * r * 0.56);
+                let p1 = Pos2::new(center.x + a.cos() * r * 0.88, center.y + a.sin() * r * 0.88);
+                painter.line_segment([p0, p1], Stroke::new(sw * 1.15, color));
+            }
+        }
+        VecIcon::Plus => {
+            painter.line_segment([Pos2::new(center.x - r * 0.68, center.y), Pos2::new(center.x + r * 0.68, center.y)], st);
+            painter.line_segment([Pos2::new(center.x, center.y - r * 0.68), Pos2::new(center.x, center.y + r * 0.68)], st);
+        }
+        VecIcon::Sparkle => {
+            let k = r * 0.26;
+            let pts = vec![
+                Pos2::new(center.x, center.y - r * 0.90),
+                Pos2::new(center.x + k, center.y - k),
+                Pos2::new(center.x + r * 0.90, center.y),
+                Pos2::new(center.x + k, center.y + k),
+                Pos2::new(center.x, center.y + r * 0.90),
+                Pos2::new(center.x - k, center.y + k),
+                Pos2::new(center.x - r * 0.90, center.y),
+                Pos2::new(center.x - k, center.y - k),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
+        }
+        VecIcon::Play => {
+            let pts = vec![
+                Pos2::new(center.x - r * 0.42, center.y - r * 0.68),
+                Pos2::new(center.x + r * 0.68, center.y),
+                Pos2::new(center.x - r * 0.42, center.y + r * 0.68),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VecIcon::Pause => {
+            let bw = r * 0.34;
+            let bh = r * 1.24;
+            let gap = r * 0.26;
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(center.x - gap - bw * 0.5, center.y), Vec2::new(bw, bh)),
+                Rounding::same(bw * 0.45),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(center.x + gap + bw * 0.5, center.y), Vec2::new(bw, bh)),
+                Rounding::same(bw * 0.45),
+                color,
+            );
+        }
+        VecIcon::Prev => {
+            let bar_x = center.x - r * 0.62;
+            painter.line_segment([Pos2::new(bar_x, center.y - r * 0.62), Pos2::new(bar_x, center.y + r * 0.62)], Stroke::new(sw * 1.1, color));
+            let pts = vec![
+                Pos2::new(center.x + r * 0.60, center.y - r * 0.60),
+                Pos2::new(center.x - r * 0.46, center.y),
+                Pos2::new(center.x + r * 0.60, center.y + r * 0.60),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VecIcon::Next => {
+            let bar_x = center.x + r * 0.62;
+            painter.line_segment([Pos2::new(bar_x, center.y - r * 0.62), Pos2::new(bar_x, center.y + r * 0.62)], Stroke::new(sw * 1.1, color));
+            let pts = vec![
+                Pos2::new(center.x - r * 0.60, center.y - r * 0.60),
+                Pos2::new(center.x + r * 0.46, center.y),
+                Pos2::new(center.x - r * 0.60, center.y + r * 0.60),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VecIcon::Shuffle => {
+            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y + r * 0.42), Pos2::new(center.x + r * 0.78, center.y - r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x - r * 0.78, center.y - r * 0.42), Pos2::new(center.x - r * 0.16, center.y - r * 0.08)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.16, center.y + r * 0.08), Pos2::new(center.x + r * 0.78, center.y + r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.46, center.y - r * 0.68), Pos2::new(center.x + r * 0.78, center.y - r * 0.42)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.46, center.y + r * 0.68), Pos2::new(center.x + r * 0.78, center.y + r * 0.42)], st);
+        }
+        VecIcon::Repeat => {
+            let rr = Rect::from_center_size(center, Vec2::new(r * 1.56, r * 1.12));
+            painter.rect_stroke(rr, Rounding::same(r * 0.42), st);
+            painter.line_segment([Pos2::new(rr.right() - r * 0.25, rr.top() - r * 0.25), Pos2::new(rr.right() - r * 0.02, rr.top())], st);
+        }
+        VecIcon::Queue => {
+            for dy in [-0.46, 0.0, 0.46] {
+                painter.line_segment(
+                    [Pos2::new(center.x - r * 0.74, center.y + r * dy), Pos2::new(center.x + r * 0.74, center.y + r * dy)],
+                    st,
+                );
+            }
+        }
+        VecIcon::Mic => {
+            let cap = Rect::from_center_size(Pos2::new(center.x, center.y - r * 0.22), Vec2::new(r * 0.68, r * 1.05));
+            painter.rect_stroke(cap, Rounding::same(r * 0.34), st);
+            painter.line_segment([Pos2::new(center.x, center.y + r * 0.48), Pos2::new(center.x, center.y + r * 0.82)], st);
+            painter.line_segment([Pos2::new(center.x - r * 0.38, center.y + r * 0.82), Pos2::new(center.x + r * 0.38, center.y + r * 0.82)], st);
+        }
+        VecIcon::Volume => {
+            let body = vec![
+                Pos2::new(center.x - r * 0.72, center.y - r * 0.28),
+                Pos2::new(center.x - r * 0.32, center.y - r * 0.28),
+                Pos2::new(center.x + r * 0.10, center.y - r * 0.66),
+                Pos2::new(center.x + r * 0.10, center.y + r * 0.66),
+                Pos2::new(center.x - r * 0.32, center.y + r * 0.28),
+                Pos2::new(center.x - r * 0.72, center.y + r * 0.28),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, color, Stroke::NONE));
+            painter.line_segment([Pos2::new(center.x + r * 0.38, center.y - r * 0.26), Pos2::new(center.x + r * 0.38, center.y + r * 0.26)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.68, center.y - r * 0.48), Pos2::new(center.x + r * 0.68, center.y + r * 0.48)], st);
+        }
+        VecIcon::Close => {
+            painter.line_segment([Pos2::new(center.x - r * 0.58, center.y - r * 0.58), Pos2::new(center.x + r * 0.58, center.y + r * 0.58)], st);
+            painter.line_segment([Pos2::new(center.x + r * 0.58, center.y - r * 0.58), Pos2::new(center.x - r * 0.58, center.y + r * 0.58)], st);
         }
     }
 }

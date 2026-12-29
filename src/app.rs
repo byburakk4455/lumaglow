@@ -9,8 +9,8 @@ use crate::models::{
 use crate::providers::{self, local, spotify, ytdlp};
 use crate::theme::{
     self, format_time, glass_fill, glass_stroke, paint_ambient_bg, paint_ambient_bubbles,
-    paint_cover_art, paint_glow_ring, paint_particles, paint_vinyl_turntable, text_muted,
-    text_primary, thin_slider, with_alpha,
+    paint_cover_art, paint_glow_ring, paint_icon, paint_particles, paint_vinyl_turntable,
+    text_muted, text_primary, thin_slider, with_alpha, VecIcon,
 };
 use chrono::Local;
 use eframe::egui::{
@@ -643,13 +643,13 @@ impl LumaglowApp {
     fn render_top_bar(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.horizontal_centered(|ui| {
             // Left controls: Sidebar toggle, Back, Forward
-            if pill_icon_btn(ui, if self.sidebar_open { "◧" } else { "◨" }, 34.0).clicked() {
+            if icon_pill_btn(ui, VecIcon::Sidebar, 34.0, text_primary()).clicked() {
                 self.sidebar_open = !self.sidebar_open;
             }
-            if pill_icon_btn(ui, "‹", 32.0).clicked() {
+            if icon_pill_btn(ui, VecIcon::ChevronLeft, 32.0, text_primary()).clicked() {
                 self.go_back();
             }
-            if pill_icon_btn(ui, "›", 32.0).clicked() {
+            if icon_pill_btn(ui, VecIcon::ChevronRight, 32.0, text_primary()).clicked() {
                 self.go_forward();
             }
 
@@ -657,9 +657,9 @@ impl LumaglowApp {
 
             // Home circular button
             let home_active = self.page == Page::Home;
-            if accent_circle_btn(
+            if accent_icon_circle_btn(
                 ui,
-                "⌂",
+                VecIcon::Home,
                 36.0,
                 if home_active { self.current_palette.accent_c() } else { glass_fill(28) },
                 if home_active { Color32::from_rgb(16, 14, 28) } else { text_primary() },
@@ -672,20 +672,21 @@ impl LumaglowApp {
             ui.add_space(8.0);
 
             // Centered translucent pill search bar
-            let avail = (ui.available_width() - 90.0).clamp(240.0, 500.0);
+            let avail = (ui.available_width() - 96.0).clamp(240.0, 520.0);
             Frame::none()
-                .fill(glass_fill(22))
+                .fill(Color32::from_rgba_unmultiplied(16, 16, 28, 128))
                 .stroke(glass_stroke(34))
                 .rounding(Rounding::same(20.0))
                 .inner_margin(Margin::symmetric(14.0, 6.0))
                 .show(ui, |ui| {
                     ui.set_width(avail);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("⌕").size(15.0).color(text_muted()));
+                        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), VecIcon::Search, icon_rect.center(), 15.0, text_muted());
                         let te = egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text("Search songs, artists, or paste a link...")
                             .frame(false)
-                            .desired_width(avail - 32.0)
+                            .desired_width(avail - 34.0)
                             .font(FontId::proportional(13.5));
                         let resp = ui.add(te);
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -716,7 +717,7 @@ impl LumaglowApp {
                 }
 
                 // Cinema quick trigger
-                if pill_icon_btn(ui, "✦", 32.0)
+                if icon_pill_btn(ui, VecIcon::Sparkle, 32.0, text_primary())
                     .on_hover_text("Cinema Mode (Fullscreen)")
                     .clicked()
                 {
@@ -728,30 +729,19 @@ impl LumaglowApp {
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui, now: f64) {
         let nav_items = [
-            ("⌕  Search", Page::Search, text_muted()),
-            ("♥  Liked Songs", Page::LikedSongs, Color32::from_rgb(248, 122, 180)),
-            ("◷  Recents", Page::Recents, text_muted()),
-            ("▤  Local files", Page::LocalFiles, text_muted()),
-            ("◐  Themes", Page::Themes, text_muted()),
+            (VecIcon::Search, "Search", Page::Search, text_muted()),
+            (VecIcon::Heart, "Liked Songs", Page::LikedSongs, Color32::from_rgb(248, 122, 180)),
+            (VecIcon::Clock, "Recents", Page::Recents, text_muted()),
+            (VecIcon::Folder, "Local files", Page::LocalFiles, text_muted()),
+            (VecIcon::Palette, "Themes", Page::Themes, text_muted()),
         ];
 
-        for (label, target, icon_color) in nav_items {
+        for (icon, label, target, icon_color) in nav_items {
             let active = self.page == target;
-            let fill = if active { glass_fill(34) } else { Color32::TRANSPARENT };
-            let resp = ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    egui::Button::new(
-                        RichText::new(label)
-                            .size(13.5)
-                            .color(if active { text_primary() } else { icon_color }),
-                    )
-                    .fill(fill)
-                    .rounding(Rounding::same(10.0)),
-                );
-            if resp.clicked() {
+            if sidebar_nav_row(ui, icon, label, active, icon_color).clicked() {
                 self.navigate(target);
             }
+            ui.add_space(2.0);
         }
 
         ui.add_space(10.0);
@@ -761,7 +751,10 @@ impl LumaglowApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Library").strong().size(13.5).color(text_primary()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("+").on_hover_text("Scan local folder").clicked() {
+                if icon_pill_btn(ui, VecIcon::Plus, 24.0, text_muted())
+                    .on_hover_text("Scan local folder")
+                    .clicked()
+                {
                     self.navigate(Page::Settings);
                 }
             });
@@ -782,14 +775,23 @@ impl LumaglowApp {
             }
         });
 
-        ui.add_space(6.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.library_search)
-                .hint_text("Filter library...")
-                .desired_width(ui.available_width())
-                .font(FontId::proportional(12.0)),
-        );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        Frame::none()
+            .fill(glass_fill(16))
+            .stroke(glass_stroke(24))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(Margin::symmetric(10.0, 5.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.library_search)
+                        .hint_text("Filter library...")
+                        .frame(false)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(12.0)),
+                );
+            });
+        ui.add_space(8.0);
 
         let bottom_reserve = 38.0;
         let list_h = (ui.available_height() - bottom_reserve).max(60.0);
@@ -835,7 +837,7 @@ impl LumaglowApp {
                         egui::Align2::LEFT_CENTER,
                         &pl.name,
                         FontId::proportional(12.8),
-                        if is_active { self.current_palette.accent_c() } else { text_primary() },
+                        if is_active { Color32::WHITE } else { text_primary() },
                     );
                     ui.painter().text(
                         Pos2::new(tx, rect.top() + 32.0),
@@ -860,15 +862,7 @@ impl LumaglowApp {
 
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             let active = self.page == Page::Settings;
-            if ui
-                .add_sized(
-                    [ui.available_width(), 30.0],
-                    egui::Button::new(RichText::new("⚙  Settings").size(13.0).color(if active { text_primary() } else { text_muted() }))
-                        .fill(if active { glass_fill(28) } else { Color32::TRANSPARENT })
-                        .rounding(Rounding::same(10.0)),
-                )
-                .clicked()
-            {
+            if sidebar_nav_row(ui, VecIcon::Settings, "Settings", active, text_muted()).clicked() {
                 self.navigate(Page::Settings);
             }
         });
@@ -966,7 +960,14 @@ impl LumaglowApp {
 
                 if let Some(ref track) = current_opt {
                     let liked = track.liked;
-                    if pill_icon_btn(ui, if liked { "♥" } else { "♡" }, 34.0).clicked() {
+                    if icon_pill_btn(
+                        ui,
+                        if liked { VecIcon::Heart } else { VecIcon::HeartOutline },
+                        34.0,
+                        if liked { Color32::from_rgb(248, 122, 180) } else { text_primary() },
+                    )
+                    .clicked()
+                    {
                         self.toggle_like(&track.id);
                     }
                 }
@@ -1254,7 +1255,14 @@ impl LumaglowApp {
                     ui.label(RichText::new(&track.artist).size(14.5).color(text_muted()));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if pill_icon_btn(ui, if track.liked { "♥" } else { "♡" }, 32.0).clicked() {
+                    if icon_pill_btn(
+                        ui,
+                        if track.liked { VecIcon::Heart } else { VecIcon::HeartOutline },
+                        32.0,
+                        if track.liked { Color32::from_rgb(248, 122, 180) } else { text_primary() },
+                    )
+                    .clicked()
+                    {
                         self.toggle_like(&track.id);
                     }
                 });
@@ -1273,15 +1281,16 @@ impl LumaglowApp {
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if pill_icon_btn(ui, if self.shuffle { "⇄" } else { "⇌" }, 30.0).clicked() {
+                let sh_col = if self.shuffle { self.current_palette.accent_c() } else { text_muted() };
+                if icon_pill_btn(ui, VecIcon::Shuffle, 30.0, sh_col).clicked() {
                     self.shuffle = !self.shuffle;
                 }
-                if pill_icon_btn(ui, "⏮", 32.0).clicked() {
+                if icon_pill_btn(ui, VecIcon::Prev, 32.0, text_primary()).clicked() {
                     self.play_prev(now);
                 }
-                if accent_circle_btn(
+                if accent_icon_circle_btn(
                     ui,
-                    if self.is_playing { "❚❚" } else { "▶" },
+                    if self.is_playing { VecIcon::Pause } else { VecIcon::Play },
                     48.0,
                     self.current_palette.accent_c(),
                     Color32::from_rgb(16, 14, 28),
@@ -1290,17 +1299,19 @@ impl LumaglowApp {
                 {
                     self.toggle_play();
                 }
-                if pill_icon_btn(ui, "⏭", 32.0).clicked() {
+                if icon_pill_btn(ui, VecIcon::Next, 32.0, text_primary()).clicked() {
                     self.play_next(now);
                 }
-                if pill_icon_btn(ui, if self.repeat { "↻" } else { "→" }, 30.0).clicked() {
+                let rp_col = if self.repeat { self.current_palette.accent_c() } else { text_muted() };
+                if icon_pill_btn(ui, VecIcon::Repeat, 30.0, rp_col).clicked() {
                     self.repeat = !self.repeat;
                 }
             });
 
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("🔊").size(13.0).color(text_muted()));
+                let (vr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), VecIcon::Volume, vr.center(), 15.0, text_muted());
                 let mut vol = self.config.volume;
                 if thin_slider(ui, &mut vol, 0.0..=1.0, (width * 0.45).max(90.0), Color32::WHITE) {
                     self.config.volume = vol;
@@ -1531,7 +1542,7 @@ impl LumaglowApp {
         };
 
         Frame::none()
-            .fill(Color32::from_rgba_unmultiplied(16, 16, 28, 175))
+            .fill(Color32::from_rgba_unmultiplied(14, 14, 26, 200))
             .stroke(glass_stroke(34))
             .rounding(Rounding::same(22.0))
             .inner_margin(Margin::symmetric(16.0, 10.0))
@@ -1547,7 +1558,7 @@ impl LumaglowApp {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.set_width(180.0);
-                        ui.label(RichText::new(&track.title).strong().size(13.5).color(text_primary()));
+                        ui.label(RichText::new(&track.title).strong().size(13.5).color(Color32::WHITE));
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&track.artist).size(11.5).color(text_muted()));
                             if let Some(bpm) = track.bpm {
@@ -1560,27 +1571,35 @@ impl LumaglowApp {
                         });
                     });
 
-                    if pill_icon_btn(ui, if track.liked { "♥" } else { "♡" }, 28.0).clicked() {
+                    if icon_pill_btn(
+                        ui,
+                        if track.liked { VecIcon::Heart } else { VecIcon::HeartOutline },
+                        28.0,
+                        if track.liked { Color32::from_rgb(248, 122, 180) } else { text_primary() },
+                    )
+                    .clicked()
+                    {
                         self.toggle_like(&track.id);
                     }
 
                     // Center: transport controls + seek bar
-                    let center_w = (ui.available_width() - 250.0).max(260.0);
+                    let center_w = (ui.available_width() - 255.0).max(260.0);
                     ui.vertical(|ui| {
                         ui.set_width(center_w);
                         ui.horizontal(|ui| {
                             let pad = ((center_w - 196.0) * 0.5).max(0.0);
                             ui.add_space(pad);
-                            if pill_icon_btn(ui, if self.shuffle { "⇄" } else { "⇌" }, 26.0).clicked() {
+                            let sh_col = if self.shuffle { self.current_palette.accent_c() } else { text_muted() };
+                            if icon_pill_btn(ui, VecIcon::Shuffle, 26.0, sh_col).clicked() {
                                 self.shuffle = !self.shuffle;
                             }
-                            if pill_icon_btn(ui, "⏮", 28.0).clicked() {
+                            if icon_pill_btn(ui, VecIcon::Prev, 28.0, text_primary()).clicked() {
                                 self.play_prev(now);
                             }
-                            if accent_circle_btn(
+                            if accent_icon_circle_btn(
                                 ui,
-                                if self.is_playing { "❚❚" } else { "▶" },
-                                36.0,
+                                if self.is_playing { VecIcon::Pause } else { VecIcon::Play },
+                                38.0,
                                 self.current_palette.accent_c(),
                                 Color32::from_rgb(16, 14, 28),
                             )
@@ -1588,10 +1607,11 @@ impl LumaglowApp {
                             {
                                 self.toggle_play();
                             }
-                            if pill_icon_btn(ui, "⏭", 28.0).clicked() {
+                            if icon_pill_btn(ui, VecIcon::Next, 28.0, text_primary()).clicked() {
                                 self.play_next(now);
                             }
-                            if pill_icon_btn(ui, if self.repeat { "↻" } else { "→" }, 26.0).clicked() {
+                            let rp_col = if self.repeat { self.current_palette.accent_c() } else { text_muted() };
+                            if icon_pill_btn(ui, VecIcon::Repeat, 26.0, rp_col).clicked() {
                                 self.repeat = !self.repeat;
                             }
                         });
@@ -1614,15 +1634,16 @@ impl LumaglowApp {
                             self.audio.set_volume(vol);
                             self.save_cfg();
                         }
-                        ui.label(RichText::new("🔊").size(13.0).color(text_muted()));
-                        if pill_icon_btn(ui, "≡", 26.0).on_hover_text("Queue").clicked() {
+                        let (vr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), VecIcon::Volume, vr.center(), 14.0, text_muted());
+                        if icon_pill_btn(ui, VecIcon::Queue, 26.0, text_primary()).on_hover_text("Queue").clicked() {
                             self.show_queue_drawer = !self.show_queue_drawer;
                         }
-                        if pill_icon_btn(ui, "♪", 26.0).on_hover_text("Lyrics Split").clicked() {
+                        if icon_pill_btn(ui, VecIcon::Mic, 26.0, text_primary()).on_hover_text("Lyrics Split").clicked() {
                             self.config.player_look = PlayerLook::LyricsSplit;
                             self.navigate(Page::NowPlaying);
                         }
-                        if pill_icon_btn(ui, "✦", 26.0).on_hover_text("Cinema Mode").clicked() {
+                        if icon_pill_btn(ui, VecIcon::Sparkle, 26.0, text_primary()).on_hover_text("Cinema Mode").clicked() {
                             self.cinema_mode = true;
                         }
                         let (ring_rect, ring_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
@@ -1957,43 +1978,73 @@ impl LumaglowApp {
 
     fn render_track_row(&mut self, ui: &mut egui::Ui, track: &Track, now: f64) {
         let is_cur = self.current_track_id.as_deref() == Some(&track.id);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 54.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::click());
         if is_cur || resp.hovered() {
             ui.painter().rect_filled(
                 rect,
-                Rounding::same(10.0),
-                if is_cur { with_alpha(track.palette.accent_c(), 42) } else { glass_fill(18) },
+                Rounding::same(12.0),
+                if is_cur {
+                    Color32::from_rgba_unmultiplied(24, 20, 44, 175)
+                } else {
+                    Color32::from_rgba_unmultiplied(20, 20, 34, 120)
+                },
+            );
+            ui.painter().rect_stroke(
+                rect,
+                Rounding::same(12.0),
+                if is_cur {
+                    Stroke::new(1.0_f32, with_alpha(track.palette.accent_c(), 130))
+                } else {
+                    glass_stroke(24)
+                },
             );
         }
-        let art = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 7.0), Vec2::splat(40.0));
+        let art = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::splat(40.0));
         paint_cover_art(ui.painter(), art, track, 8.0);
         ui.painter().text(
-            Pos2::new(art.right() + 12.0, rect.top() + 19.0),
+            Pos2::new(art.right() + 12.0, rect.top() + 20.0),
             egui::Align2::LEFT_CENTER,
             &track.title,
-            FontId::proportional(13.5),
-            if is_cur { self.current_palette.accent_c() } else { text_primary() },
+            FontId::proportional(13.8),
+            Color32::WHITE,
         );
         ui.painter().text(
-            Pos2::new(art.right() + 12.0, rect.top() + 36.0),
+            Pos2::new(art.right() + 12.0, rect.top() + 38.0),
             egui::Align2::LEFT_CENTER,
             format!("{}  •  {}", track.artist, track.album),
             FontId::proportional(11.5),
             text_muted(),
         );
-        ui.painter().text(
-            Pos2::new(rect.right() - 88.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            track.source.label(),
-            FontId::proportional(11.5),
-            track.source.badge_color(),
+
+        // Dark translucent pill badge for source readability over any ambient glow
+        let badge_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 108.0, rect.center().y),
+            Vec2::new(78.0, 22.0),
+        );
+        ui.painter().rect_filled(
+            badge_rect,
+            Rounding::same(11.0),
+            Color32::from_rgba_unmultiplied(12, 12, 22, 185),
+        );
+        ui.painter().rect_stroke(
+            badge_rect,
+            Rounding::same(11.0),
+            Stroke::new(1.0_f32, with_alpha(track.source.badge_color(), 110)),
         );
         ui.painter().text(
-            Pos2::new(rect.right() - 16.0, rect.center().y),
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            track.source.label(),
+            FontId::proportional(10.8),
+            track.source.badge_color(),
+        );
+
+        ui.painter().text(
+            Pos2::new(rect.right() - 18.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             format_time(track.duration_secs),
-            FontId::proportional(11.5),
-            text_muted(),
+            FontId::proportional(11.8),
+            Color32::from_rgba_unmultiplied(235, 235, 250, 215),
         );
         if resp.clicked() {
             self.play_track(track.id.clone(), now);
@@ -2001,23 +2052,56 @@ impl LumaglowApp {
     }
 }
 
-fn pill_icon_btn(ui: &mut egui::Ui, label: &str, size: f32) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(size * 0.48).color(text_primary()))
-            .fill(glass_fill(22))
-            .stroke(glass_stroke(28))
-            .rounding(Rounding::same(size * 0.5))
-            .min_size(Vec2::splat(size)),
-    )
+fn sidebar_nav_row(ui: &mut egui::Ui, icon: VecIcon, label: &str, active: bool, icon_color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    if active || resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(10.0),
+            if active { glass_fill(36) } else { glass_fill(18) },
+        );
+    }
+    let ic = Pos2::new(rect.left() + 18.0, rect.center().y);
+    paint_icon(
+        ui.painter(),
+        icon,
+        ic,
+        15.0,
+        if active && icon != VecIcon::Heart { Color32::WHITE } else { icon_color },
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 36.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.2),
+        if active { Color32::WHITE } else { text_primary() },
+    );
+    resp
 }
 
-fn accent_circle_btn(ui: &mut egui::Ui, label: &str, size: f32, fill: Color32, fg: Color32) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(size * 0.40).strong().color(fg))
-            .fill(fill)
-            .rounding(Rounding::same(size * 0.5))
-            .min_size(Vec2::splat(size)),
-    )
+fn icon_pill_btn(ui: &mut egui::Ui, icon: VecIcon, size: f32, fg: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let bg = if resp.hovered() { glass_fill(44) } else { glass_fill(22) };
+    ui.painter().circle_filled(rect.center(), size * 0.5, bg);
+    ui.painter().circle_stroke(rect.center(), size * 0.5, glass_stroke(30));
+    paint_icon(ui.painter(), icon, rect.center(), size * 0.48, fg);
+    resp
+}
+
+fn accent_icon_circle_btn(ui: &mut egui::Ui, icon: VecIcon, size: f32, fill: Color32, fg: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let f = if resp.hovered() {
+        Color32::from_rgb(
+            fill.r().saturating_add(16),
+            fill.g().saturating_add(16),
+            fill.b().saturating_add(16),
+        )
+    } else {
+        fill
+    };
+    ui.painter().circle_filled(rect.center(), size * 0.5, f);
+    paint_icon(ui.painter(), icon, rect.center(), size * 0.44, fg);
+    resp
 }
 
 fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
