@@ -1,0 +1,27 @@
+[package]
+name = "lumaglow"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight open-source Rust music player inspired by Overglow with Spotify, YouTube Music, SoundCloud, and local playback."
+license = "MIT"
+
+[features]
+default = ["audio"]
+audio = ["dep:rodio"]
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ureq = { version = "2.10", features = ["json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5.0"
+urlencoding = "2.1"
+rodio = { version = "0.19", optional = true, default-features = false, features = ["symphonia-all"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
