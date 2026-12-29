@@ -833,19 +833,30 @@ impl eframe::App for LumaglowApp {
                 }
             });
 
-        // Subtle status toast
+        // Subtle status toast (horizontal pill above bottom player bar)
         if let Some((msg, expires)) = &self.status_toast {
             if now < *expires {
+                let short_msg: String = if msg.chars().count() > 96 {
+                    format!("{}...", msg.chars().take(93).collect::<String>())
+                } else {
+                    msg.clone()
+                };
                 egui::Area::new(egui::Id::new("toast"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -104.0))
+                    .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -108.0))
                     .show(ctx, |ui| {
                         Frame::none()
-                            .fill(Color32::from_rgba_unmultiplied(18, 18, 30, 225))
+                            .fill(Color32::from_rgba_unmultiplied(18, 18, 30, 232))
                             .stroke(glass_stroke(40))
-                            .rounding(Rounding::same(18.0))
-                            .inner_margin(Margin::symmetric(14.0, 7.0))
+                            .rounding(Rounding::same(16.0))
+                            .inner_margin(Margin::symmetric(16.0, 8.0))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(msg).size(12.5).color(text_primary()));
+                                ui.set_max_width((screen_rect.width() - 80.0).clamp(240.0, 560.0));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(short_msg).size(12.5).color(text_primary()),
+                                    )
+                                    .wrap(),
+                                );
                             });
                     });
             } else {

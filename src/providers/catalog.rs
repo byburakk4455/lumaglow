@@ -75,19 +75,44 @@ pub fn search_public_catalog(query: &str, limit: usize) -> Result<Vec<Track>, St
 }
 
 /// Download raw bytes (for real album cover images or `.m4a` audio previews).
+/// Uses generous connect/read/total timeouts and automatic retries to avoid Windows `os error 10060`.
 pub fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let resp = ureq::get(url)
-        .set("User-Agent", "Lumaglow/0.1 (open-source Rust music player)")
-        .timeout(std::time::Duration::from_secs(12))
-        .call()
-        .map_err(|e| format!("Download failed: {e}"))?;
-    let mut buf = Vec::new();
-    resp.into_reader()
-        .take(max_bytes as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Read failed: {e}"))?;
-    Ok(buf)
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(45))
+        .build();
+
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        let res = agent
+            .get(url)
+            .set("User-Agent", "Lumaglow/0.1 (open-source Rust music player)")
+            .set("Accept", "*/*")
+            .call();
+        match res {
+            Ok(resp) => {
+                let mut buf = Vec::new();
+                match resp
+                    .into_reader()
+                    .take(max_bytes as u64)
+                    .read_to_end(&mut buf)
+                {
+                    Ok(_) if !buf.is_empty() => return Ok(buf),
+                    Ok(_) => last_err = "Server returned empty audio response".to_string(),
+                    Err(e) => last_err = format!("Read failed: {e}"),
+                }
+            }
+            Err(e) => {
+                last_err = format!("Download failed: {e}");
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+    }
+    Err(last_err)
 }
 
 /// Decode a JPEG/PNG cover image and compute a harmonious ambient palette from its pixels.
