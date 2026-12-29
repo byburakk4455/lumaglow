@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod local;
 pub mod spotify;
 pub mod spotify_desktop;

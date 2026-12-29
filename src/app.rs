@@ -6,7 +6,7 @@ use crate::models::{
     AppConfig, BgMessage, CinemaStyle, HomeFilter, LibraryFilter, LyricLine, Page, Palette,
     PlayerLook, Playlist, PlaylistKind, Source, Track, APP_NAME,
 };
-use crate::providers::{self, local, spotify, spotify_desktop::{self, DesktopMediaKey}, ytdlp};
+use crate::providers::{self, catalog, local, spotify, spotify_desktop::{self, DesktopMediaKey}, ytdlp};
 use crate::theme::{
     self, format_time, glass_fill, glass_stroke, paint_ambient_bubbles, paint_cover_art,
     paint_glow_ring, paint_icon, paint_particles, paint_vinyl_turntable, text_muted,
@@ -387,19 +387,35 @@ impl LumaglowApp {
             }
         }
 
-        // 4) YouTube Music & SoundCloud via yt-dlp
-        for src in [Source::YouTubeMusic, Source::SoundCloud] {
+        // 4) Always search free zero-setup public catalog (works with no token and no yt-dlp!)
+        {
             let tx = self.tx.clone();
-            let bin = self.config.ytdlp_path.clone();
             let qq = q.clone();
             thread::spawn(move || {
-                let res = ytdlp::search(&bin, src, &qq, 8);
+                let res = catalog::search_public_catalog(&qq, 12);
                 let _ = tx.send(BgMessage::SearchResults {
-                    source: src,
+                    source: Source::Spotify,
                     query: qq,
                     tracks: res,
                 });
             });
+        }
+
+        // 5) YouTube Music & SoundCloud via yt-dlp only if installed (no ugly "program not found" spam!)
+        if self.ytdlp_status.starts_with("Installed") {
+            for src in [Source::YouTubeMusic, Source::SoundCloud] {
+                let tx = self.tx.clone();
+                let bin = self.config.ytdlp_path.clone();
+                let qq = q.clone();
+                thread::spawn(move || {
+                    let res = ytdlp::search(&bin, src, &qq, 8);
+                    let _ = tx.send(BgMessage::SearchResults {
+                        source: src,
+                        query: qq,
+                        tracks: res,
+                    });
+                });
+            }
         }
     }
 
@@ -704,7 +720,7 @@ impl eframe::App for LumaglowApp {
         if let Some((msg, expires)) = &self.status_toast {
             if now < *expires {
                 egui::Area::new(egui::Id::new("toast"))
-                    .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 62.0))
+                    .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -104.0))
                     .show(ctx, |ui| {
                         Frame::none()
                             .fill(Color32::from_rgba_unmultiplied(18, 18, 30, 225))
@@ -1775,33 +1791,66 @@ impl LumaglowApp {
     }
 
     fn render_search(&mut self, ui: &mut egui::Ui, now: f64) {
-        ui.heading(RichText::new("Unified Search").size(24.0).color(Color32::WHITE));
+        ui.heading(RichText::new("Unified Search").size(26.0).strong().color(Color32::WHITE));
         ui.label(
-            RichText::new("Search across Local files, Spotify, YouTube Music, and SoundCloud simultaneously.")
+            RichText::new("Search Local files, free Music Catalog, Spotify, YouTube Music & SoundCloud.")
                 .size(13.0)
                 .color(text_muted()),
         );
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let te = egui::TextEdit::singleline(&mut self.search_query)
-                .hint_text("Type a song, artist, or paste a Spotify / YT / SoundCloud link...")
-                .desired_width((ui.available_width() - 120.0).max(220.0));
-            let resp = ui.add(te);
-            if ui.button("  Search  ").clicked()
-                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            let bar_w = (ui.available_width() - 122.0).max(220.0);
+            Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(16, 16, 28, 148))
+                .stroke(glass_stroke(36))
+                .rounding(Rounding::same(18.0))
+                .inner_margin(Margin::symmetric(14.0, 7.0))
+                .show(ui, |ui| {
+                    ui.set_width(bar_w);
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), VecIcon::Search, ir.center(), 15.0, text_muted());
+                        let te = egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Type a song, artist, or paste a Spotify / YT / SoundCloud link...")
+                            .frame(false)
+                            .desired_width(bar_w - 30.0)
+                            .font(FontId::proportional(13.5));
+                        let resp = ui.add(te);
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.trigger_search(now);
+                        }
+                    });
+                });
+
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Search")
+                            .strong()
+                            .size(13.5)
+                            .color(Color32::from_rgb(16, 14, 28)),
+                    )
+                    .fill(self.current_palette.accent_c())
+                    .rounding(Rounding::same(18.0))
+                    .min_size(Vec2::new(88.0, 34.0)),
+                )
+                .clicked()
             {
                 self.trigger_search(now);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(14.0);
 
         if self.searching {
-            ui.label(RichText::new("Searching across connected sources...").color(text_muted()));
+            ui.label(RichText::new("Searching...").color(text_muted()));
         }
 
         let results = self.search_results.clone();
         if results.is_empty() && !self.searching {
-            ui.label(RichText::new("No results yet. Try searching above (Spotify needs token; YT Music & SoundCloud use yt-dlp).").color(text_muted()));
+            ui.label(
+                RichText::new("Type any song or artist above and press Enter — works immediately with zero setup!")
+                    .color(text_muted()),
+            );
             return;
         }
 
